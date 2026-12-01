@@ -28,6 +28,8 @@ struct Bucket: Decodable {
 struct Usage {
     let windows: [Window]
     let accountId: String?
+    /// Clarifies which model group the primary weekly allowance belongs to when a provider splits pools.
+    var weeklyScope: String? = nil
     var weekly: Window? { windows.first { $0.windowDurationMins == 10080 && $0.label == nil } }
 }
 struct Limits: Decodable {
@@ -40,13 +42,32 @@ struct Limits: Decodable {
     }
 }
 enum Provider: String, CaseIterable, Identifiable {
-    case codex, claude
+    case codex, claude, antigravity
     var id: String { rawValue }
-    var name: String { self == .codex ? "Codex" : "Claude" }
-    /// Claude's usage endpoint is rate limited, so it is polled less often.
+    var name: String {
+        switch self {
+        case .codex: return "Codex"
+        case .claude: return "Claude"
+        case .antigravity: return "Antigravity"
+        }
+    }
+    /// Claude's usage endpoint is rate limited, and Antigravity launches a short-lived CLI process,
+    /// so both are polled every five minutes.
     var refreshInterval: Double { self == .codex ? 60 : 300 }
-    var isAvailable: Bool { self == .codex ? (try? UsageClient.executableURL()) != nil : ClaudeUsageClient.hasCredentials }
-    func fetch() throws -> Usage { self == .codex ? try UsageClient.fetch().usage : try ClaudeUsageClient.fetch() }
+    var isAvailable: Bool {
+        switch self {
+        case .codex: return (try? UsageClient.executableURL()) != nil
+        case .claude: return ClaudeUsageClient.hasCredentials
+        case .antigravity: return (try? AntigravityUsageClient.executableURL()) != nil
+        }
+    }
+    func fetch() throws -> Usage {
+        switch self {
+        case .codex: return try UsageClient.fetch().usage
+        case .claude: return try ClaudeUsageClient.fetch()
+        case .antigravity: return try AntigravityUsageClient.fetch()
+        }
+    }
 }
 struct Sample: Codable {
     let date: Double
@@ -303,6 +324,170 @@ final class ClaudeUsageClient {
     }
 }
 
+/// Reads Google Antigravity quota metadata via `agy --print /usage --output-format json`.
+/// Never starts a model turn or accesses auth tokens directly.
+final class AntigravityUsageClient {
+    struct Response: Decodable {
+        struct Command: Decodable {
+            struct Payload: Decodable {
+                let groups: [Group]?
+            }
+            let name: String?
+            let data: Payload?
+        }
+        struct Group: Decodable {
+            let name: String?
+            let buckets: [Bucket]?
+        }
+        struct Bucket: Decodable {
+            let id: String?
+            let name: String?
+            let window: String?
+            let remainingFraction: Double?
+            let resetTime: String?
+            enum CodingKeys: String, CodingKey {
+                case id, name, window
+                case remainingFraction = "remaining_fraction"
+                case resetTime = "reset_time"
+            }
+        }
+        let status: String?
+        let response: String?
+        let command: Command?
+
+        var usage: Usage {
+            let groups = command?.data?.groups ?? []
+            guard !groups.isEmpty else { return Usage(windows: [], accountId: nil) }
+            let primaryIndex = groups.firstIndex { group in
+                (group.buckets ?? []).contains { $0.id?.lowercased().hasPrefix("gemini") == true }
+                    || (group.name?.localizedCaseInsensitiveContains("gemini") == true)
+            } ?? 0
+
+            var primaryWindows: [Window] = []
+            var secondaryWindows: [Window] = []
+            var weeklyScope: String?
+
+            for (index, group) in groups.enumerated() {
+                let shortName = AntigravityUsageClient.shortGroupName(group.name)
+                if index == primaryIndex { weeklyScope = shortName }
+                for bucket in group.buckets ?? [] {
+                    guard let fraction = bucket.remainingFraction,
+                          let reset = bucket.resetTime.flatMap(ClaudeUsageClient.parseDate),
+                          let mins = AntigravityUsageClient.durationMinutes(window: bucket.window, id: bucket.id) else { continue }
+                    // Preserve a positive remaining fraction so near-empty quota isn't marked exhausted.
+                    let used = fraction <= 0 ? 100 : min(99, ((1 - min(1, fraction)) * 100).rounded())
+                    if index == primaryIndex {
+                        primaryWindows.append(Window(usedPercent: used, windowDurationMins: mins, resetsAt: reset, label: nil))
+                    } else {
+                        let period = mins == 10080 ? "Weekly" : (mins >= 60 && mins % 60 == 0 ? "\(mins / 60)-hour" : "\(mins)-min")
+                        let label = shortName.map { "\(period) \($0)" } ?? period
+                        secondaryWindows.append(Window(usedPercent: used, windowDurationMins: mins, resetsAt: reset, label: label))
+                    }
+                }
+            }
+            return Usage(windows: primaryWindows + secondaryWindows, accountId: nil, weeklyScope: weeklyScope)
+        }
+    }
+
+    static func executableURL() throws -> URL {
+        let fm = FileManager.default
+        let candidates = ["/opt/homebrew/bin/agy", "/usr/local/bin/agy", fm.homeDirectoryForCurrentUser.path + "/.local/bin/agy"]
+        guard let executable = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) else {
+            throw UsageError.message("Antigravity CLI (agy) was not found. Install Antigravity CLI and sign in, then refresh.")
+        }
+        return URL(fileURLWithPath: executable)
+    }
+
+    static func shortGroupName(_ name: String?) -> String? {
+        guard var trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        if let range = trimmed.range(of: #"\s+models$"#, options: [.regularExpression, .caseInsensitive]) {
+            trimmed.removeSubrange(range)
+        }
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static func durationMinutes(window: String?, id: String?) -> Int? {
+        let raw = (window ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if raw == "weekly" { return 10080 }
+        if raw == "daily" { return 1440 }
+        if raw.hasSuffix("h"), let hours = Int(raw.dropLast()), hours > 0 { return hours * 60 }
+        if raw.hasSuffix("d"), let days = Int(raw.dropLast()), days > 0 { return days * 1440 }
+        if raw.hasSuffix("m"), let mins = Int(raw.dropLast()), mins > 0 { return mins }
+        let fallback = (id ?? "").lowercased()
+        if fallback.hasSuffix("-weekly") { return 10080 }
+        if fallback.hasSuffix("-5h") { return 300 }
+        return nil
+    }
+
+    static func decode(_ data: Data) throws -> Response {
+        let decoder = JSONDecoder()
+        if let parsed = try? decoder.decode(Response.self, from: data) { return parsed }
+        let text = String(decoding: data, as: UTF8.self)
+        for line in text.split(separator: "\n").reversed() {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("{"), let parsed = try? decoder.decode(Response.self, from: Data(trimmed.utf8)) else { continue }
+            return parsed
+        }
+        throw UsageError.message("Antigravity returned an unreadable usage response. Try refreshing again.")
+    }
+
+    static func fetch() throws -> Usage {
+        let fm = FileManager.default
+        let process = Process(), output = Pipe(), errorPipe = Pipe()
+        process.executableURL = try executableURL()
+        process.arguments = ["--print", "/usage", "--output-format", "json"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = errorPipe
+        process.currentDirectoryURL = URL(fileURLWithPath: NSTemporaryDirectory())
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = "\(fm.homeDirectoryForCurrentUser.path)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+        process.environment = environment
+        try process.run()
+        var timedOut = false
+        let timeout = DispatchWorkItem {
+            if process.isRunning {
+                timedOut = true
+                process.terminate()
+                DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+                    if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                }
+            }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: timeout)
+        var stderrData = Data()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            stderrData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        group.wait()
+        process.waitUntilExit()
+        timeout.cancel()
+        if timedOut {
+            throw UsageError.message("Usage refresh timed out while contacting Antigravity. Check your sign-in and try again.")
+        }
+        guard process.terminationStatus == 0 else {
+            let stderrText = String(decoding: stderrData, as: UTF8.self).lowercased()
+            if stderrText.contains("auth") || stderrText.contains("login") || stderrText.contains("sign in") || stderrText.contains("credential") {
+                throw UsageError.message("Antigravity sign-in was not found or has expired. Run agy to sign in, then refresh.")
+            }
+            throw UsageError.message("Antigravity could not read usage. Check your internet connection and agy sign-in, then refresh.")
+        }
+        let parsed = try decode(data)
+        if let status = parsed.status, status.uppercased() != "SUCCESS" {
+            throw UsageError.message("Antigravity could not read usage (\(status)). Check your agy sign-in and try again.")
+        }
+        guard parsed.command?.data != nil else {
+            throw UsageError.message("Antigravity CLI did not return structured usage data. Update agy and try again.")
+        }
+        return parsed.usage
+    }
+}
+
 struct UsageActivity {
     let title: String
     let tokens: Int
@@ -531,6 +716,18 @@ func runTests() {
     assert(listed.windows.last?.label == "Weekly Fable" && listed.windows.last?.usedPercent == 14)
     let claudeBadList = Data(#"{"seven_day":{"utilization":10,"resets_at":"2025-11-06T03:59:59Z"},"limits":"unexpected"}"#.utf8)
     assert(try! JSONDecoder().decode(ClaudeUsageClient.Response.self, from: claudeBadList).usage.weekly?.usedPercent == 10)
+    let agyJSON = Data(#"{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.96996665,"reset_time":"2026-12-01T14:41:56Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.89622,"reset_time":"2026-11-24T19:41:56Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1,"reset_time":"2026-12-01T14:51:17Z"},{"id":"3p-5h","window":"5h","remaining_fraction":0.004,"reset_time":"2026-11-24T19:51:17Z"}]}]}}}"#.utf8)
+    let agy = try! AntigravityUsageClient.decode(agyJSON).usage
+    assert(agy.weeklyScope == "Gemini" && agy.windows.count == 4)
+    assert(agy.weekly?.usedPercent == 3 && agy.weekly?.remaining == 97)
+    assert(agy.weekly?.resetsAt == ClaudeUsageClient.parseDate("2026-12-01T14:41:56Z"))
+    assert(agy.windows[1].windowDurationMins == 300 && agy.windows[1].label == nil && agy.windows[1].usedPercent == 10)
+    assert(agy.windows[2].label == "Weekly Claude and GPT" && agy.windows[2].usedPercent == 0)
+    assert(agy.windows[3].label == "5-hour Claude and GPT" && agy.windows[3].usedPercent == 99)
+    let agyExhausted = Data(("warning line\n" + #"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-01T14:41:56.25Z"}]}]}}}"#).utf8)
+    let exhaustedAgy = try! AntigravityUsageClient.decode(agyExhausted).usage
+    assert(exhaustedAgy.weekly?.usedPercent == 100 && exhaustedAgy.weekly?.remaining == 0)
+    assert(exhaustedAgy.weekly?.resetsAt == ClaudeUsageClient.parseDate("2026-12-01T14:41:56Z"))
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = TimeZone(secondsFromGMT: 0)!
     let day = calendar.startOfDay(for: Date(timeIntervalSince1970: now)).timeIntervalSince1970
@@ -550,5 +747,5 @@ func runTests() {
     let lastDay = Window(usedPercent: 95, windowDurationMins: 10080, resetsAt: now + 3600)
     assert(DailyEstimate.calculate(lastDay, samples: [Sample(date: now, used: 95, reset: lastDay.resetsAt)], now: now, calendar: calendar)!.remaining == 5)
     print("PASS: daily estimate spending, midnight rollover, expired/reset windows, decreasing readings, overspending, partial-day tracking, final-day cap")
-    print("PASS: cycle forecast, daily budget, pace warning, run-out estimates, recent trend, reset isolation, decreasing readings, new/expired windows, Codex and Claude weekly-window decoding")
+    print("PASS: cycle forecast, daily budget, pace warning, run-out estimates, recent trend, reset isolation, decreasing readings, new/expired windows, Codex, Claude, and Antigravity weekly-window decoding")
 }

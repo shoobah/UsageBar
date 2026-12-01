@@ -1,8 +1,8 @@
 # UsageBar
 
-**Know whether your Codex or Claude allowance will last the week—without leaving your menu bar.**
+**Know whether your Codex, Claude, or Google Antigravity allowance will last the week—without leaving your menu bar.**
 
-UsageBar is a small, native macOS app that shows your remaining Codex or Claude allowance, when it resets, and whether your current pace puts you at risk of running out.
+UsageBar is a small, native macOS app that shows your remaining Codex, Claude, or Google Antigravity allowance, when it resets, and whether your current pace puts you at risk of running out.
 
 **[Download for Mac — Apple Silicon](https://github.com/shoobah/UsageBar/releases/download/v1.2.0/UsageBar-1.2.0-AppleSilicon.dmg)** · [Latest release](https://github.com/shoobah/UsageBar/releases/latest) · [Report an issue](https://github.com/shoobah/UsageBar/issues)
 
@@ -13,8 +13,8 @@ UsageBar is a small, native macOS app that shows your remaining Codex or Claude 
 ## Your allowance, at a glance
 
 - **Always visible.** See the percentage of your weekly allowance remaining right in the menu bar.
-- **Codex and Claude.** Signed in to both? Switch between them in the popover; the menu bar shows the one you pick.
-- **Live updates.** Refreshes every minute (every five minutes for Claude), after your Mac wakes, or whenever you click Refresh.
+- **Codex, Claude, and Antigravity.** Signed in to more than one? Switch between them in the popover; the menu bar shows the one you pick.
+- **Live updates.** Refreshes every minute for Codex (every five minutes for Claude and Antigravity), after your Mac wakes, or whenever you click Refresh.
 - **A useful forecast.** See projected usage at reset and how much of your weekly allowance you can spend per day. When your pace is too high, see the estimated date and local time you would run out.
 - **Optional activity explanation (Codex).** Ask Codex for a short summary of likely local usage contributors based on recent task descriptions, token totals, model, and reasoning effort.
 - **Warnings you can spot.** The menu bar icon turns amber when your projected usage approaches the limit and red when your pace is too high.
@@ -28,9 +28,10 @@ UsageBar is a small, native macOS app that shows your remaining Codex or Claude 
 - An **Apple Silicon Mac** (M1 or later) running **macOS 13 or newer**.
 - For Codex: the **Codex CLI**, signed in with your own ChatGPT account.
 - For Claude: **Claude Code**, signed in with a Claude Pro or Max subscription (API-key sign-ins have no plan limits to show).
+- For Antigravity: the **Google Antigravity CLI (`agy`)**, signed in with your Google account.
 - Internet access to refresh your allowance.
 
-UsageBar looks for the Codex CLI at `/opt/homebrew/bin/codex`, `/usr/local/bin/codex`, or `~/.local/bin/codex`, and for the Claude Code sign-in in the macOS Keychain (`Claude Code-credentials`) or `~/.claude/.credentials.json`. Providers are detected at launch; restart UsageBar after signing in to a new one.
+UsageBar looks for the Codex CLI at `/opt/homebrew/bin/codex`, `/usr/local/bin/codex`, or `~/.local/bin/codex`, for the Claude Code sign-in in the macOS Keychain (`Claude Code-credentials`) or `~/.claude/.credentials.json`, and for the Antigravity CLI at `/opt/homebrew/bin/agy`, `/usr/local/bin/agy`, or `~/.local/bin/agy`. Providers are detected at launch; restart UsageBar after signing in to a new one.
 
 ### Install
 
@@ -42,7 +43,7 @@ UsageBar looks for the Codex CLI at `/opt/homebrew/bin/codex`, `/usr/local/bin/c
 
 > **First launch:** This release is locally signed, but it is not Apple-notarized. macOS may block it when downloaded. Only approve opening the app if you trust the source.
 
-There is no separate UsageBar account. It uses the existing Codex CLI or Claude Code sign-in on your Mac. If a colleague installs it, they see **their own usage**, not yours.
+There is no separate UsageBar account. It uses the existing Codex CLI, Claude Code, or Antigravity CLI sign-in on your Mac. If a colleague installs it, they see **their own usage**, not yours.
 
 ## What the numbers mean
 
@@ -55,7 +56,7 @@ The percentage in the menu bar is your weekly allowance **remaining**, not the a
 | Red warning | At least one forecast projects **100% or more**, or the allowance is exhausted. |
 | Question mark | A fresh reading isn't available. Open the popover for details. |
 
-The popover shows your reset time in your Mac's local time zone. If the provider reports other allowance windows—Codex's or Claude's five-hour window, or Claude's model-specific weekly limits—they appear separately with their reset times.
+The popover shows your reset time in your Mac's local time zone. If the provider reports other allowance windows—five-hour windows, Claude's model-specific weekly limits, or Antigravity's third-party model limits—they appear separately with their reset times.
 
 ### How the forecast works
 
@@ -74,12 +75,12 @@ These are estimates, not guarantees. A busy workday, a quiet weekend, a differen
 ## Privacy
 
 - The download contains **no credentials, account details, or usage history**.
-- For Codex, UsageBar uses your existing sign-in through the CLI; it does not read or copy access tokens directly.
+- For Codex and Antigravity, UsageBar uses your existing sign-in through the CLI (`codex` / `agy`); it does not read or copy access tokens directly.
 - For Claude, UsageBar reads the Claude Code access token from the Keychain (via `/usr/bin/security`, which Claude Code's Keychain item already trusts) or `~/.claude/.credentials.json`, and sends it only to `api.anthropic.com` to read plan usage. It never stores, refreshes, or logs the token. If the sign-in has expired, open Claude Code to renew it.
 - Normal refreshes request only account usage metadata; they do not start AI conversations, generate responses, or redeem credits.
 - Clicking **Analyze recent activity** sends up to eight short local task descriptions with their token totals, model, and reasoning effort to an ephemeral, low-reasoning Codex run. It does not send full transcripts or tool output. The analysis consumes additional allowance and is never started automatically.
 - UsageBar adds no analytics or telemetry.
-- Timestamped usage percentages and reset times stay on your Mac in `~/Library/Application Support/UsageBar/history.json` (Codex) and `history-claude.json` (Claude).
+- Timestamped usage percentages and reset times stay on your Mac in `~/Library/Application Support/UsageBar/history.json` (Codex), `history-claude.json` (Claude), and `history-antigravity.json` (Antigravity).
 - History is limited to the current reset window and the last two days. A decrease in reported usage clears recent history. Preferences are stored in macOS UserDefaults.
 
 Each Codex refresh starts a short-lived local Codex helper over standard input/output and stops it afterwards. UsageBar opens no listening port or development server.
@@ -139,16 +140,16 @@ Check the live connection without opening the menu bar app:
 UsageBar.app/Contents/MacOS/UsageBar --probe
 ```
 
-Add `codex` or `claude` to probe a single provider.
+Add `codex`, `claude`, or `antigravity` to probe a single provider.
 
 | File | Purpose |
 | --- | --- |
-| `Sources/UsageModel.swift` | Codex and Claude usage clients, allowance models, forecast calculations, and checks. |
+| `Sources/UsageModel.swift` | Codex, Claude, and Antigravity usage clients, allowance models, forecast calculations, and checks. |
 | `Sources/main.swift` | Menu bar UI, refresh scheduling, local history, notifications, and settings. |
 | `build.sh` | Builds and locally signs the app. |
 | `test.sh` | Runs forecast and decoding checks without disabling assertions. |
 
-Built against the documented [Codex app-server protocol](https://learn.chatgpt.com/docs/app-server), using `account/rateLimits/read`. Claude usage comes from the Claude Code OAuth usage endpoint (`api.anthropic.com/api/oauth/usage`), which is undocumented and may change.
+Built against the documented [Codex app-server protocol](https://learn.chatgpt.com/docs/app-server) (`account/rateLimits/read`), the Claude Code OAuth usage endpoint (`api.anthropic.com/api/oauth/usage`, undocumented and subject to change), and the Antigravity CLI (`agy --print /usage --output-format json`).
 
 ## License
 
@@ -156,4 +157,4 @@ Built against the documented [Codex app-server protocol](https://learn.chatgpt.c
 
 ---
 
-An independent project by [shoobah](https://github.com/shoobah). Not affiliated with or endorsed by OpenAI or Anthropic.
+An independent project by [shoobah](https://github.com/shoobah). Not affiliated with or endorsed by OpenAI, Anthropic, or Google.

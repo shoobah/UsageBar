@@ -204,18 +204,26 @@ struct UsagePanel: View {
         }.padding(16).frame(width: 380, height: panelHeight)
     }
     var header: some View {
-        HStack {
-            Image(systemName: "chart.bar.xaxis").font(.title2).foregroundStyle(.secondary)
-            Text("UsageBar").font(.title3.weight(.semibold))
-            Spacer()
-            if model.stores.count > 1 {
-                Picker("Provider", selection: $model.selected) {
-                    ForEach(model.stores.map(\.provider)) { Text($0.name).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().fixedSize()
-            } else {
-                Text(store.provider.name.uppercased()).font(.caption2.weight(.bold)).tracking(1.5).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: "chart.bar.xaxis").font(.title2).foregroundStyle(.secondary)
+                Text("UsageBar").font(.title3.weight(.semibold))
+                Spacer()
+                if model.stores.count == 2 {
+                    providerPicker.fixedSize()
+                } else if model.stores.count == 1 {
+                    Text(store.provider.name.uppercased()).font(.caption2.weight(.bold)).tracking(1.5).foregroundStyle(.secondary)
+                }
+            }
+            if model.stores.count > 2 {
+                providerPicker
             }
         }
+    }
+    var providerPicker: some View {
+        Picker("Provider", selection: $model.selected) {
+            ForEach(model.stores.map(\.provider)) { Text($0.name).tag($0) }
+        }.pickerStyle(.segmented).labelsHidden()
     }
     @ViewBuilder var allowance: some View {
         if let w = store.weekly {
@@ -227,7 +235,7 @@ struct UsagePanel: View {
                 }
                 ProgressView(value: min(100, max(0, w.usedPercent)), total: 100).tint(tint)
                 HStack {
-                    Text("\(Int(w.usedPercent))% used this week")
+                    Text("\(Int(w.usedPercent))% used this week" + (store.usage?.weeklyScope.map { " · \($0)" } ?? ""))
                     Button { store.showingUsageInfo.toggle() } label: {
                         Image(systemName: "info.circle")
                     }
@@ -409,7 +417,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         button.contentTintColor = nil
         button.title = store.weekly.map { " \(Int($0.remaining))%" + (store.stale || store.expired ? " ·" : "") } ?? " —"
         button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        button.toolTip = "\(store.provider.name) weekly allowance remaining · \(store.headline)"
+        let scope = store.usage?.weeklyScope.map { " (\($0))" } ?? ""
+        button.toolTip = "\(store.provider.name)\(scope) weekly allowance remaining · \(store.headline)"
     }
     @objc func toggle() {
         if popover.isShown { popover.performClose(nil) }
@@ -435,7 +444,8 @@ else if CommandLine.arguments.contains("--probe") {
         do {
             let usage = try provider.fetch()
             if let w = usage.weekly {
-                print("\(provider.name) LIVE OK: \(Int(w.usedPercent))% used, \(Int(w.remaining))% remaining; reset \(Date(timeIntervalSince1970: w.resetsAt))")
+                let scope = usage.weeklyScope.map { " (\($0))" } ?? ""
+                print("\(provider.name)\(scope) LIVE OK: \(Int(w.usedPercent))% used, \(Int(w.remaining))% remaining; reset \(Date(timeIntervalSince1970: w.resetsAt))")
             } else { print("\(provider.name) LIVE OK: no weekly window reported") }
         } catch { fputs("\(provider.name): \(error.localizedDescription)\n", stderr); failed = true }
     }
