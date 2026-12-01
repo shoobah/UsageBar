@@ -350,7 +350,7 @@ struct UsagePanel: View {
         let reset = Date(timeIntervalSince1970: w.resetsAt)
         return VStack(alignment: .leading, spacing: 6) {
             row(name, "\(Int(w.remaining))% remaining")
-            Text("\(name) · Resets \(w.windowDurationMins > 1440 ? reset.formatted(.dateTime.weekday(.abbreviated).hour().minute()) : reset.formatted(date: .omitted, time: .shortened))")
+            Text("\(name) · \(w.shareOfWeekly.map { "Up to \(Int($0))% of weekly limit · " } ?? "")Resets \(w.windowDurationMins > 1440 ? reset.formatted(.dateTime.weekday(.abbreviated).hour().minute()) : reset.formatted(date: .omitted, time: .shortened))")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

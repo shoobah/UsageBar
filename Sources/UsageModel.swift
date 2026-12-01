@@ -6,6 +6,8 @@ struct Window: Codable {
     let resetsAt: Double
     /// Distinguishes extra allowances that share a window length, such as a model-specific weekly limit.
     var label: String? = nil
+    /// Cap of a model-scoped limit as a percent of the overall weekly limit.
+    var shareOfWeekly: Double? = nil
     var remaining: Double { max(0, 100 - usedPercent) }
     var duration: Double { Double(windowDurationMins) * 60 }
     var start: Double { resetsAt - duration }
@@ -222,13 +224,20 @@ final class ClaudeUsageClient {
             let scope: Scope?
             enum CodingKeys: String, CodingKey { case kind, group, percent, scope, resetsAt = "resets_at" }
         }
+        /// Cap of a model-scoped entry in `limits`, as a percent of the overall weekly limit.
+        struct Share: Decodable {
+            let limitIndex: Int?
+            let allowancePercentOfWeekly: Double?
+            enum CodingKeys: String, CodingKey { case limitIndex = "limit_index", allowancePercentOfWeekly = "allowance_percent_of_weekly" }
+        }
         let fiveHour: Limit?
         let sevenDay: Limit?
         let sevenDayOpus: Limit?
         let sevenDaySonnet: Limit?
         let limits: [Entry]?
+        let shares: [Share]?
         enum CodingKeys: String, CodingKey {
-            case fiveHour = "five_hour", sevenDay = "seven_day", sevenDayOpus = "seven_day_opus", sevenDaySonnet = "seven_day_sonnet", limits
+            case fiveHour = "five_hour", sevenDay = "seven_day", sevenDayOpus = "seven_day_opus", sevenDaySonnet = "seven_day_sonnet", limits, shares = "weekly_scoped_shares"
         }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -238,16 +247,18 @@ final class ClaudeUsageClient {
             sevenDaySonnet = try c.decodeIfPresent(Limit.self, forKey: .sevenDaySonnet)
             // The list format is still changing; an unexpected shape must not break the legacy fields.
             limits = (try? c.decodeIfPresent([Entry].self, forKey: .limits)) ?? nil
+            shares = (try? c.decodeIfPresent([Share].self, forKey: .shares)) ?? nil
         }
         var usage: Usage {
-            func window(_ used: Double?, _ resetsAt: String?, _ mins: Int, _ label: String?) -> Window? {
+            func window(_ used: Double?, _ resetsAt: String?, _ mins: Int, _ label: String?, share: Double? = nil) -> Window? {
                 guard let used, let reset = resetsAt.flatMap(ClaudeUsageClient.parseDate) else { return nil }
-                return Window(usedPercent: used, windowDurationMins: mins, resetsAt: reset, label: label)
+                return Window(usedPercent: used, windowDurationMins: mins, resetsAt: reset, label: label, shareOfWeekly: share)
             }
-            let listed: [Window] = (limits ?? []).compactMap { entry in
+            let listed: [Window] = (limits ?? []).enumerated().compactMap { index, entry in
                 guard entry.group == "weekly" else { return nil }
                 let label = entry.kind == "weekly_all" ? nil : "Weekly " + (entry.scope?.model?.displayName ?? "scoped")
-                return window(entry.percent, entry.resetsAt, 10080, label)
+                let share = label == nil ? nil : shares?.first { $0.limitIndex == index }?.allowancePercentOfWeekly
+                return window(entry.percent, entry.resetsAt, 10080, label, share: share)
             }
             // Session limits are not in the list, so keep reading them from the legacy field.
             let session = window(fiveHour?.utilization, fiveHour?.resetsAt, 300, nil)
@@ -713,9 +724,14 @@ func runTests() {
     let claudeListed = Data(#"{"five_hour":null,"seven_day":{"utilization":11.0,"resets_at":"2026-11-17T02:00:00.204987+00:00"},"seven_day_opus":null,"limits":[{"kind":"weekly_all","group":"weekly","percent":11,"resets_at":"2026-11-17T02:00:00.204987+00:00","scope":null,"is_active":false},{"kind":"weekly_scoped","group":"weekly","percent":14,"resets_at":"2026-11-17T02:00:00.205140+00:00","scope":{"model":{"id":null,"display_name":"Fable"},"surface":null},"is_active":true}]}"#.utf8)
     let listed = try! JSONDecoder().decode(ClaudeUsageClient.Response.self, from: claudeListed).usage
     assert(listed.windows.count == 2 && listed.weekly?.usedPercent == 11)
-    assert(listed.windows.last?.label == "Weekly Fable" && listed.windows.last?.usedPercent == 14)
+    assert(listed.windows.last?.label == "Weekly Fable" && listed.windows.last?.usedPercent == 14 && listed.windows.last?.shareOfWeekly == nil)
     let claudeBadList = Data(#"{"seven_day":{"utilization":10,"resets_at":"2025-11-06T03:59:59Z"},"limits":"unexpected"}"#.utf8)
     assert(try! JSONDecoder().decode(ClaudeUsageClient.Response.self, from: claudeBadList).usage.weekly?.usedPercent == 10)
+    let claudeLive = Data(#"{"five_hour":null,"seven_day":{"utilization":4.0,"resets_at":"2026-12-08T02:00:00.340238+00:00","limit_dollars":null},"seven_day_opus":null,"seven_day_sonnet":null,"extra_usage":{"is_enabled":false},"limits":[{"kind":"weekly_all","group":"weekly","percent":4,"severity":"normal","resets_at":"2026-12-08T02:00:00.340238+00:00","scope":null,"is_active":false},{"kind":"weekly_scoped","group":"weekly","percent":6,"severity":"normal","resets_at":"2026-12-08T02:00:00.340412+00:00","scope":{"model":{"id":null,"display_name":"Fable"},"surface":null},"is_active":true}],"weekly_scoped_shares":[{"limit_index":1,"used_percent_of_weekly":3,"allowance_percent_of_weekly":50}]}"#.utf8)
+    let live = try! JSONDecoder().decode(ClaudeUsageClient.Response.self, from: claudeLive).usage
+    assert(live.weekly?.usedPercent == 4 && live.windows.count == 2)
+    assert(live.windows.last?.label == "Weekly Fable" && live.windows.last?.usedPercent == 6)
+    assert(live.windows.last?.shareOfWeekly == 50 && live.weekly?.shareOfWeekly == nil)
     let agyJSON = Data(#"{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.96996665,"reset_time":"2026-12-01T14:41:56Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.89622,"reset_time":"2026-11-24T19:41:56Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1,"reset_time":"2026-12-01T14:51:17Z"},{"id":"3p-5h","window":"5h","remaining_fraction":0.004,"reset_time":"2026-11-24T19:51:17Z"}]}]}}}"#.utf8)
     let agy = try! AntigravityUsageClient.decode(agyJSON).usage
     assert(agy.weeklyScope == "Gemini" && agy.windows.count == 4)
