@@ -60,9 +60,9 @@ The popover shows your reset time in your Mac's local time zone. If the provider
 
 ### How the forecast works
 
-**Projected use at reset** extends your average consumption since the weekly window began. It appears after the first hour of the window.
+**Projected use at reset** extends your average consumption since the weekly window began. It appears one day after the weekly window begins, so a busy first morning does not cause a warning.
 
-**At your recent pace** uses locally observed consumption over a period of 6–24 hours. It appears after at least six hours of observations and a change of at least three percentage points, since usage readings are rounded. The warning uses whichever forecast is higher.
+**At your recent pace** uses locally observed consumption over a period of 6–24 hours. It appears after at least six hours of observations and a change of at least three percentage points, since usage readings are rounded. It also waits for the first day of the window. The warning uses whichever forecast is higher.
 
 When your pace is too high, the panel and pace notifications show an **estimated run-out time**, using whichever pace would exhaust the allowance first. This assumes that pace continues. The estimate is hidden when readings are stale, the window has expired, or the allowance is already exhausted.
 

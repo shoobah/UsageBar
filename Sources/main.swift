@@ -319,12 +319,15 @@ struct UsagePanel: View {
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
     }
     @ViewBuilder var forecastRows: some View {
-        if !store.expired, let f = store.forecast, let cycle = f.cycle {
-            row("Projected use at reset", "\(Int(cycle.rounded()))%")
-            if let recent = f.recent { row("At your recent pace", "\(Int(recent.rounded()))%") }
+        if !store.expired, let f = store.forecast {
+            if let cycle = f.cycle {
+                row("Projected use at reset", "\(Int(cycle.rounded()))%")
+                if let recent = f.recent { row("At your recent pace", "\(Int(recent.rounded()))%") }
+            }
             if let budget = store.weekly?.dailyBudget(at: Date().timeIntervalSince1970) {
                 row("Available per day", String(format: "%.1f%% of weekly limit", budget))
             }
+            if f.cycle == nil { Text("The forecast starts one day after the weekly reset.").font(.caption).foregroundStyle(.secondary) }
         }
     }
     @ViewBuilder var resetInfo: some View {

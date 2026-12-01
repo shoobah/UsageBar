@@ -11,9 +11,11 @@ struct Window: Codable {
     var remaining: Double { max(0, 100 - usedPercent) }
     var duration: Double { Double(windowDurationMins) * 60 }
     var start: Double { resetsAt - duration }
+    /// The forecast waits this long after the window starts: one day for a weekly window.
+    var warmup: Double { duration / 7 }
     func projection(at now: Double) -> Double? {
         let elapsed = now - start
-        guard elapsed >= 3600, now < resetsAt, duration > 0 else { return nil }
+        guard elapsed >= warmup, now < resetsAt, duration > 0 else { return nil }
         return usedPercent / elapsed * duration
     }
     func dailyBudget(at now: Double) -> Double? {
@@ -114,7 +116,7 @@ struct Forecast {
         // Account for backend reset timestamps occasionally differing by one second.
         let candidates = samples.filter { abs($0.reset - window.resetsAt) <= 2 && $0.date >= now - 86400 && $0.date <= now - 21600 && $0.used <= window.usedPercent }.sorted { $0.date < $1.date }
         var recent: Double?
-        if let first = candidates.first {
+        if now - window.start >= window.warmup, let first = candidates.first {
             let spent = window.usedPercent - first.used
             // Whole-percent readings need a meaningful observation interval and change.
             if spent >= 3 { recent = window.usedPercent + spent / (now - first.date) * max(0, window.resetsAt - now) }
@@ -711,6 +713,11 @@ func runTests() {
     assert(new.projection(at: now) == nil)
     assert(Forecast.calculate(new, samples: [], now: now).runOutAt(for: new, now: now) == nil)
     assert(w.projection(at: w.resetsAt) == nil)
+    let early = Window(usedPercent: 4, windowDurationMins: 10080, resetsAt: now + 604800 - 6.7 * 3600)
+    let earlyForecast = Forecast.calculate(early, samples: [Sample(date: now - 6.5 * 3600, used: 0, reset: early.resetsAt)], now: now)
+    assert(earlyForecast.level == 0 && earlyForecast.cycle == nil && earlyForecast.recent == nil && earlyForecast.worst == nil)
+    let afterWarmup = Window(usedPercent: 4, windowDurationMins: 10080, resetsAt: now + 604800 - 25 * 3600)
+    assert(Forecast.calculate(afterWarmup, samples: [], now: now).cycle != nil)
     let json = Data(#"{"rateLimits":{"primary":{"usedPercent":12,"windowDurationMins":300,"resetsAt":1000001},"secondary":{"usedPercent":15,"windowDurationMins":10080,"resetsAt":1499322}}}"#.utf8)
     let decoded = try! JSONDecoder().decode(Limits.self, from: json).usage
     assert(decoded.weekly?.usedPercent == 15 && decoded.windows.count == 2)
